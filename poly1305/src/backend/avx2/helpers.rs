@@ -966,139 +966,6 @@ impl fmt::Display for Aligned4x130 {
     }
 }
 
-impl Aligned4x130 {
-    /// Aligns four 16-byte Poly1305 blocks at 26-bit boundaries within 32-bit words, and
-    /// sets the high bit for each block.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `src.len() < 64`.
-    #[target_feature(enable = "avx2")]
-    #[inline]
-    pub(super) unsafe fn from_blocks(src: &[Block; 4]) -> Self {
-        let (lo, hi) = src.split_at(2);
-        let blocks_23 = _mm256_loadu_si256(hi.as_ptr().cast());
-        let blocks_01 = _mm256_loadu_si256(lo.as_ptr().cast());
-
-        Self::from_loaded_blocks(blocks_01, blocks_23)
-    }
-
-    /// Aligns four 16-byte Poly1305 blocks at 26-bit boundaries within 32-bit words, and
-    /// sets the high bit for each block.
-    ///
-    /// The four blocks must be in the following 32-bit word layout:
-    ///      [b33, b32, b31, b30, b23, b22, b21, b20]
-    ///      [b13, b12, b11, b10, b03, b02, b01, b00]
-    #[target_feature(enable = "avx2")]
-    #[inline]
-    unsafe fn from_loaded_blocks(blocks_01: __m256i, blocks_23: __m256i) -> Self {
-        // 26-bit mask on each 32-bit word.
-        let mask_26 = _mm256_set1_epi32(0x3ffffff);
-        // Sets bit 24 of each 32-bit word.
-        let set_hibit = _mm256_set1_epi32(1 << 24);
-
-        // - Unpack the upper and lower 64 bits:
-        //      [b33, b32, b13, b12, b23, b22, b03, b02]
-        //      [b31, b30, b11, b10, b21, b20, b01, b00]
-        //
-        // - Swap the middle two 64-bit words:
-        // a0 = [b33, b32, b23, b22, b13, b12, b03, b02]
-        // a1 = [b31, b30, b21, b20, b11, b10, b01, b00]
-        let a0 = _mm256_permute4x64_epi64(
-            _mm256_unpackhi_epi64(blocks_01, blocks_23),
-            set02(3, 1, 2, 0),
-        );
-        let a1 = _mm256_permute4x64_epi64(
-            _mm256_unpacklo_epi64(blocks_01, blocks_23),
-            set02(3, 1, 2, 0),
-        );
-
-        // - Take the upper 24 bits of each 64-bit word in a0, and set the high bits:
-        // v2 = [
-        //     [0; 7] || 1 || [0; 31] || 1 || b33[32..8],
-        //     [0; 7] || 1 || [0; 31] || 1 || b23[32..8],
-        //     [0; 7] || 1 || [0; 31] || 1 || b13[32..8],
-        //     [0; 7] || 1 || [0; 31] || 1 || b03[32..8],
-        // ]
-        let v2 = _mm256_or_si256(_mm256_srli_epi64(a0, 40), set_hibit);
-
-        // - Combine the lower 46 bits of each 64-bit word in a0 with the upper 18
-        //   bits of each 64-bit word in a1:
-        // a2 = [
-        //     b33[14..0] || b32 || b31[32..14],
-        //     b23[14..0] || b22 || b21[32..14],
-        //     b13[14..0] || b12 || b11[32..14],
-        //     b03[14..0] || b02 || b01[32..14],
-        // ]
-        let a2 = _mm256_or_si256(_mm256_srli_epi64(a1, 46), _mm256_slli_epi64(a0, 18));
-
-        // - Take the upper 38 bits of each 64-bit word in a1:
-        // [
-        //     [0; 26] || b31 || b30[32..26],
-        //     [0; 26] || b21 || b20[32..26],
-        //     [0; 26] || b11 || b10[32..26],
-        //     [0; 26] || b01 || b00[32..26],
-        // ]
-        // - Blend in a2 on 32-bit words with alternating [a2 a1 ..] control pattern:
-        // [
-        //     b33[14..0] || b32[32..14] || b31[26..0] || b30[32..26],
-        //     b23[14..0] || b22[32..14] || b21[26..0] || b20[32..26],
-        //     b13[14..0] || b12[32..14] || b11[26..0] || b10[32..26],
-        //     b03[14..0] || b02[32..14] || b01[26..0] || b00[32..26],
-        // ]
-        // - Apply the 26-bit mask to each 32-bit word:
-        // v1 = [
-        //     [0; 6] || b33[8..0] || b32[32..14] || [0; 6] || b31[20..0] || b30[32..26],
-        //     [0; 6] || b23[8..0] || b22[32..14] || [0; 6] || b21[20..0] || b20[32..26],
-        //     [0; 6] || b13[8..0] || b12[32..14] || [0; 6] || b11[20..0] || b10[32..26],
-        //     [0; 6] || b03[8..0] || b02[32..14] || [0; 6] || b01[20..0] || b00[32..26],
-        // ]
-        let v1 = _mm256_and_si256(
-            _mm256_blend_epi32(_mm256_srli_epi64(a1, 26), a2, 0xAA),
-            mask_26,
-        );
-
-        // - Take the lower 38 bits of each 64-bit word in a2:
-        // [
-        //     b32[20..0] || b31[32..14] || [0; 26],
-        //     b22[20..0] || b21[32..14] || [0; 26],
-        //     b12[20..0] || b11[32..14] || [0; 26],
-        //     b02[20..0] || b01[32..14] || [0; 26],
-        // ]
-        // - Blend in a1 on 32-bit words with alternating [a2 a1 ..] control pattern:
-        // [
-        //     b32[20..0] || b31[32..20] || b30,
-        //     b22[20..0] || b21[32..20] || b20,
-        //     b12[20..0] || b11[32..20] || b10,
-        //     b02[20..0] || b01[32..20] || b00,
-        // ]
-        // - Apply the 26-bit mask to each 32-bit word:
-        // v0 = [
-        //     [0; 6] || b32[14..0] || b31[32..20] || [0; 6] || b30[26..0],
-        //     [0; 6] || b22[14..0] || b21[32..20] || [0; 6] || b20[26..0],
-        //     [0; 6] || b12[14..0] || b11[32..20] || [0; 6] || b10[26..0],
-        //     [0; 6] || b02[14..0] || b01[32..20] || [0; 6] || b00[26..0],
-        // ]
-        let v0 = _mm256_and_si256(
-            _mm256_blend_epi32(a1, _mm256_slli_epi64(a2, 26), 0xAA),
-            mask_26,
-        );
-
-        // The result:
-        // v2 = [                         v1 = [                                   v0 = [
-        //     [0; 7] || 1 ||    [0; 24],     [0; 6] || b33[ 8..0] || b32[32..14],     [0; 6] || b32[14..0] || b31[32..20],
-        //     [0; 7] || 1 || b33[32..8],     [0; 6] || b31[20..0] || b30[32..26],     [0; 6] || b30[26..0],
-        //     [0; 7] || 1 ||    [0; 24],     [0; 6] || b23[ 8..0] || b22[32..14],     [0; 6] || b22[14..0] || b21[32..20],
-        //     [0; 7] || 1 || b23[32..8],     [0; 6] || b21[20..0] || b20[32..26],     [0; 6] || b20[26..0],
-        //     [0; 7] || 1 ||    [0; 24],     [0; 6] || b13[ 8..0] || b12[32..14],     [0; 6] || b12[14..0] || b11[32..20],
-        //     [0; 7] || 1 || b13[32..8],     [0; 6] || b11[20..0] || b10[32..26],     [0; 6] || b10[26..0],
-        //     [0; 7] || 1 ||    [0; 24],     [0; 6] || b03[ 8..0] || b02[32..14],     [0; 6] || b02[14..0] || b01[32..20],
-        //     [0; 7] || 1 || b03[32..8],     [0; 6] || b01[20..0] || b00[32..26],     [0; 6] || b00[26..0],
-        // ]                              ]                                        ]
-        Aligned4x130 { v0, v1, v2 }
-    }
-}
-
 impl Add<Aligned4x130> for Aligned4x130 {
     type Output = Aligned4x130;
 
@@ -1580,7 +1447,190 @@ impl Mul<SpacedMultiplier4x130> for Aligned4x130 {
     }
 }
 
-/// The unreduced output of an Aligned4x130 multiplication.
+/// Four 130-bit integers, with each of their five 26-bit limbs in a vector of its own.
+///
+/// Limb `i` of integer `k` is in 64-bit word `k` of vector `i`. [`Aligned4x130`] packs
+/// the same limbs into three vectors, which takes several permutations to unpack for a
+/// multiplication; this layout needs none, so it is the one used for the polynomial
+/// while blocks are being added to it.
+#[derive(Copy, Clone, Debug)]
+pub(super) struct Limbs4x130([__m256i; 5]);
+
+impl Limbs4x130 {
+    /// Aligns four 16-byte Poly1305 blocks at 26-bit boundaries, and sets the high bit
+    /// for each block.
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    pub(super) unsafe fn from_blocks(src: &[Block; 4]) -> Self {
+        let (lo, hi) = src.split_at(2);
+        let blocks_01 = _mm256_loadu_si256(lo.as_ptr().cast());
+        let blocks_23 = _mm256_loadu_si256(hi.as_ptr().cast());
+
+        // Gather the lower and upper 64 bits of each block:
+        //     t0 = [b3[0], b2[0], b1[0], b0[0]]
+        //     t1 = [b3[1], b2[1], b1[1], b0[1]]
+        // _MM_SHUFFLE(3, 1, 2, 0) undoes the interleaving of the two 128-bit lanes.
+        let t0 =
+            _mm256_permute4x64_epi64(_mm256_unpacklo_epi64(blocks_01, blocks_23), 0b_11_01_10_00);
+        let t1 =
+            _mm256_permute4x64_epi64(_mm256_unpackhi_epi64(blocks_01, blocks_23), 0b_11_01_10_00);
+
+        let mask_26 = _mm256_set1_epi64x(0x3ffffff);
+        Limbs4x130([
+            // Bits 0..26.
+            _mm256_and_si256(t0, mask_26),
+            // Bits 26..52.
+            _mm256_and_si256(_mm256_srli_epi64(t0, 26), mask_26),
+            // Bits 52..78.
+            _mm256_and_si256(
+                _mm256_or_si256(_mm256_srli_epi64(t0, 52), _mm256_slli_epi64(t1, 12)),
+                mask_26,
+            ),
+            // Bits 78..104.
+            _mm256_and_si256(_mm256_srli_epi64(t1, 14), mask_26),
+            // Bits 104..128, and the high bit.
+            _mm256_or_si256(_mm256_srli_epi64(t1, 40), _mm256_set1_epi64x(1 << 24)),
+        ])
+    }
+
+    /// Packs the limbs into three vectors.
+    #[inline(always)]
+    pub(super) fn pack(self) -> Aligned4x130 {
+        let [l0, l1, l2, l3, l4] = self.0;
+        // - v0 contains limbs 0 and 2.
+        // - v1 contains limbs 1 and 3.
+        // - v2 contains limb 4.
+        unsafe {
+            Aligned4x130 {
+                v0: _mm256_blend_epi32(l0, _mm256_slli_epi64(l2, 32), 0b10101010),
+                v1: _mm256_blend_epi32(l1, _mm256_slli_epi64(l3, 32), 0b10101010),
+                v2: l4,
+            }
+        }
+    }
+}
+
+impl Add<Limbs4x130> for Limbs4x130 {
+    type Output = Limbs4x130;
+
+    #[inline(always)]
+    fn add(self, other: Limbs4x130) -> Limbs4x130 {
+        // With 26-bit limbs inside 64-bit words, there is plenty of space for unreduced
+        // addition.
+        unsafe {
+            Limbs4x130([
+                _mm256_add_epi64(self.0[0], other.0[0]),
+                _mm256_add_epi64(self.0[1], other.0[1]),
+                _mm256_add_epi64(self.0[2], other.0[2]),
+                _mm256_add_epi64(self.0[3], other.0[3]),
+                _mm256_add_epi64(self.0[4], other.0[4]),
+            ])
+        }
+    }
+}
+
+/// A multiplier with each of its limbs broadcast to a vector of its own, for multiplying
+/// all four integers of a [`Limbs4x130`] by the same value.
+#[derive(Copy, Clone, Debug)]
+pub(super) struct BroadcastMultiplier {
+    /// `[r_0, r_1, r_2, r_3, r_4]`
+    r: [__m256i; 5],
+    /// `[5·r_1, 5·r_2, 5·r_3, 5·r_4]`
+    r_5: [__m256i; 4],
+}
+
+impl From<PrecomputedMultiplier> for BroadcastMultiplier {
+    #[inline(always)]
+    fn from(m: PrecomputedMultiplier) -> Self {
+        unsafe {
+            // m.a   = [5·r_4, 5·r_3, 5·r_2,   r_4,   r_3,   r_2,   r_1,   r_0]
+            // m.a_5 = [5·r_1, 5·r_1, 5·r_1, 5·r_1, 5·r_1, 5·r_1, 5·r_1, 5·r_1]
+            let word = |i: i32| {
+                _mm256_broadcastq_epi64(_mm256_castsi256_si128(_mm256_permutevar8x32_epi32(
+                    m.a,
+                    _mm256_set_epi32(7, 7, 7, 7, 7, 7, 7, i),
+                )))
+            };
+            let low_words = _mm256_set1_epi64x(0xffff_ffff);
+            BroadcastMultiplier {
+                r: [
+                    _mm256_and_si256(word(0), low_words),
+                    _mm256_and_si256(word(1), low_words),
+                    _mm256_and_si256(word(2), low_words),
+                    _mm256_and_si256(word(3), low_words),
+                    _mm256_and_si256(word(4), low_words),
+                ],
+                r_5: [
+                    _mm256_and_si256(m.a_5, low_words),
+                    _mm256_and_si256(word(5), low_words),
+                    _mm256_and_si256(word(6), low_words),
+                    _mm256_and_si256(word(7), low_words),
+                ],
+            }
+        }
+    }
+}
+
+impl Mul<&BroadcastMultiplier> for &Limbs4x130 {
+    type Output = Unreduced4x130;
+
+    /// Multiplies each of the four integers by the multiplier, using lazy reduction.
+    #[inline(always)]
+    fn mul(self, other: &BroadcastMultiplier) -> Unreduced4x130 {
+        let [x0, x1, x2, x3, x4] = self.0;
+        let [r0, r1, r2, r3, r4] = other.r;
+        let [s1, s2, s3, s4] = other.r_5;
+        unsafe {
+            let mul = |a, b| _mm256_mul_epu32(a, b);
+            let sum = |a, b, c, d, e| {
+                _mm256_add_epi64(
+                    _mm256_add_epi64(_mm256_add_epi64(a, b), _mm256_add_epi64(c, d)),
+                    e,
+                )
+            };
+            // The terms that wrap around 2^130 are multiplied by 5.
+            Unreduced4x130 {
+                v0: sum(
+                    mul(x0, r0),
+                    mul(x1, s4),
+                    mul(x2, s3),
+                    mul(x3, s2),
+                    mul(x4, s1),
+                ),
+                v1: sum(
+                    mul(x0, r1),
+                    mul(x1, r0),
+                    mul(x2, s4),
+                    mul(x3, s3),
+                    mul(x4, s2),
+                ),
+                v2: sum(
+                    mul(x0, r2),
+                    mul(x1, r1),
+                    mul(x2, r0),
+                    mul(x3, s4),
+                    mul(x4, s3),
+                ),
+                v3: sum(
+                    mul(x0, r3),
+                    mul(x1, r2),
+                    mul(x2, r1),
+                    mul(x3, r0),
+                    mul(x4, s4),
+                ),
+                v4: sum(
+                    mul(x0, r4),
+                    mul(x1, r3),
+                    mul(x2, r2),
+                    mul(x3, r1),
+                    mul(x4, r0),
+                ),
+            }
+        }
+    }
+}
+
+/// The unreduced output of a multiplication of four 130-bit integers.
 #[derive(Clone, Debug)]
 pub(super) struct Unreduced4x130 {
     v0: __m256i,
@@ -1684,8 +1734,9 @@ impl Add<Unreduced4x130> for Unreduced4x130 {
 }
 
 impl Unreduced4x130 {
+    /// Reduces the four integers in parallel to below 2^130.
     #[inline(always)]
-    pub(super) fn reduce(self) -> Aligned4x130 {
+    pub(super) fn reduce(self) -> Limbs4x130 {
         unsafe {
             // Starting with the following limb layout across 64-bit words:
             // x.v4 = [u34, u24, u14, u04]
@@ -1725,16 +1776,8 @@ impl Unreduced4x130 {
             let (red_4, red_3) = adc(red_4, red_3);
 
             // At this point, all limbs are contained within the lower 32 bits of each
-            // 64-bit word. The upper limb of each integer (in red_4) is positioned
-            // correctly for Aligned4x130, but the other limbs need to be blended
-            // together:
-            // - v0 contains limbs 0 and 2.
-            // - v1 contains limbs 1 and 3.
-            Aligned4x130 {
-                v0: _mm256_blend_epi32(red_0, _mm256_slli_epi64(red_2, 32), 0b10101010),
-                v1: _mm256_blend_epi32(red_1, _mm256_slli_epi64(red_3, 32), 0b10101010),
-                v2: red_4,
-            }
+            // 64-bit word.
+            Limbs4x130([red_0, red_1, red_2, red_3, red_4])
         }
     }
 

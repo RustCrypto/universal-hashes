@@ -33,11 +33,12 @@ type ParBlocks = universal_hash::ParBlocks<State>;
 
 #[derive(Copy, Clone)]
 struct Initialized {
-    p: Aligned4x130,
+    p: Limbs4x130,
     m: SpacedMultiplier4x130,
     r4: PrecomputedMultiplier,
+    r4_broadcast: BroadcastMultiplier,
     /// Computed the first time that eight blocks are processed at once.
-    r8: Option<PrecomputedMultiplier>,
+    r8_broadcast: Option<BroadcastMultiplier>,
 }
 
 #[derive(Clone)]
@@ -94,22 +95,21 @@ impl State {
         assert_eq!(self.num_cached_blocks, 0);
 
         let (first, second) = blocks.split_at(4);
-        let first = Aligned4x130::from_blocks(first.try_into().expect("four blocks"));
-        let second = Aligned4x130::from_blocks(second.try_into().expect("four blocks"));
+        let first = Limbs4x130::from_blocks(first.try_into().expect("four blocks"));
+        let second = Limbs4x130::from_blocks(second.try_into().expect("four blocks"));
 
         if let Some(inner) = &mut self.initialized {
             // This isn't written with a closure, because a closure wouldn't be compiled
             // with AVX2 enabled.
-            let r4 = inner.r4;
-            let r8 = match inner.r8 {
-                Some(r8) => r8,
-                None => {
-                    let r8 = (r4 * r4).reduce().into();
-                    inner.r8 = Some(r8);
-                    r8
-                }
+            if inner.r8_broadcast.is_none() {
+                inner.r8_broadcast = Some(BroadcastMultiplier::from(PrecomputedMultiplier::from(
+                    (inner.r4 * inner.r4).reduce(),
+                )));
+            }
+            let Some(r8) = &inner.r8_broadcast else {
+                unreachable!()
             };
-            inner.p = ((&inner.p * r8) + (&first * r4)).reduce() + second;
+            inner.p = ((&inner.p * r8) + (&first * &inner.r4_broadcast)).reduce() + second;
         } else {
             self.process_blocks(first);
             self.process_blocks(second);
@@ -135,7 +135,7 @@ impl State {
             self.num_cached_blocks = 0;
         }
 
-        self.process_blocks(Aligned4x130::from_blocks(&self.cached_blocks));
+        self.process_blocks(Limbs4x130::from_blocks(&self.cached_blocks));
     }
 
     /// Adds four blocks to the polynomial.
@@ -147,10 +147,10 @@ impl State {
     ///
     /// AVX2 must be available, and the caller must enable it.
     #[inline(always)]
-    unsafe fn process_blocks(&mut self, blocks: Aligned4x130) {
+    unsafe fn process_blocks(&mut self, blocks: Limbs4x130) {
         if let Some(inner) = &mut self.initialized {
             // P <-- R^4 * P + blocks
-            inner.p = (&inner.p * inner.r4).reduce() + blocks;
+            inner.p = (&inner.p * &inner.r4_broadcast).reduce() + blocks;
         } else {
             // Initialize the polynomial.
             let p = blocks;
@@ -159,7 +159,13 @@ impl State {
             // finalization).
             let (m, r4) = SpacedMultiplier4x130::new(self.r1, self.r2);
 
-            self.initialized = Some(Initialized { p, m, r4, r8: None });
+            self.initialized = Some(Initialized {
+                p,
+                m,
+                r4,
+                r4_broadcast: r4.into(),
+                r8_broadcast: None,
+            });
         }
     }
 
@@ -174,7 +180,7 @@ impl State {
         let mut p = self
             .initialized
             .take()
-            .map(|inner| (inner.p * inner.m).sum().reduce());
+            .map(|inner| (inner.p.pack() * inner.m).sum().reduce());
 
         if self.num_cached_blocks >= 2 {
             // Compute 32 byte block (remaining data < 64 bytes)
