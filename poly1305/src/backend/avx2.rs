@@ -97,7 +97,40 @@ impl State {
         let (first, second) = blocks.split_at(4);
         let first = Limbs4x130::from_blocks(first.try_into().expect("four blocks"));
         let second = Limbs4x130::from_blocks(second.try_into().expect("four blocks"));
+        self.process_eight_blocks(first, second);
+    }
 
+    /// Process eight Poly1305 blocks at once, when some blocks are already cached.
+    ///
+    /// The first of the new blocks complete the cached group of four, which is processed
+    /// together with the four blocks that follow them. The remaining blocks are cached
+    /// in turn, so the number of cached blocks is unchanged.
+    ///
+    /// This is kept out of line, so that the aligned and single-block paths that it
+    /// would otherwise be inlined alongside stay small.
+    #[inline(never)]
+    #[target_feature(enable = "avx2")]
+    unsafe fn compute_unaligned_par_blocks(&mut self, blocks: &ParBlocks) {
+        assert!(self.partial_block.is_none());
+        let cached = self.num_cached_blocks;
+        assert!((1..4).contains(&cached));
+
+        let (fill, rest) = blocks.split_at(4 - cached);
+        let (second, rest) = rest.split_at(4);
+        self.cached_blocks[cached..].copy_from_slice(fill);
+        let first = Limbs4x130::from_blocks(&self.cached_blocks);
+        let second = Limbs4x130::from_blocks(second.try_into().expect("four blocks"));
+        self.process_eight_blocks(first, second);
+        self.cached_blocks[..cached].copy_from_slice(rest);
+    }
+
+    /// Adds two sets of four blocks to the polynomial.
+    ///
+    /// # Safety
+    ///
+    /// AVX2 must be available, and the caller must enable it.
+    #[inline(always)]
+    unsafe fn process_eight_blocks(&mut self, first: Limbs4x130, second: Limbs4x130) {
         if let Some(inner) = &mut self.initialized {
             // This isn't written with a closure, because a closure wouldn't be compiled
             // with AVX2 enabled.
@@ -117,8 +150,16 @@ impl State {
     }
 
     /// Compute a Poly1305 block
+    ///
+    /// A block is only cached unless it completes a group of four, and caching it
+    /// doesn't need AVX2. That is done here, so that it is inlined into callers whether
+    /// or not they enable AVX2, and only every fourth block makes a call to the
+    /// arithmetic.
+    ///
+    /// # Safety
+    ///
+    /// AVX2 must be available.
     #[inline]
-    #[target_feature(enable = "avx2")]
     pub(crate) unsafe fn compute_block(&mut self, block: &Block, partial: bool) {
         // We can cache a single partial block.
         if partial {
@@ -127,14 +168,24 @@ impl State {
             return;
         }
 
-        self.cached_blocks[self.num_cached_blocks].copy_from_slice(block);
-        if self.num_cached_blocks < 3 {
+        if let Some(slot) = self.cached_blocks[..3].get_mut(self.num_cached_blocks) {
+            *slot = *block;
             self.num_cached_blocks += 1;
-            return;
         } else {
-            self.num_cached_blocks = 0;
+            self.compute_fourth_block(block);
         }
+    }
 
+    /// Adds the three cached blocks and `block` to the polynomial, and empties the cache.
+    ///
+    /// This is kept out of line, so that [`State::compute_block`] stays small. It stores
+    /// `block` itself, rather than leaving that to [`State::compute_block`]: storing it
+    /// there made every call that processes blocks in parallel around 1 ns slower.
+    #[inline(never)]
+    #[target_feature(enable = "avx2")]
+    unsafe fn compute_fourth_block(&mut self, block: &Block) {
+        self.cached_blocks[3] = *block;
+        self.num_cached_blocks = 0;
         self.process_blocks(Limbs4x130::from_blocks(&self.cached_blocks));
     }
 
@@ -245,10 +296,7 @@ impl UhfBackend for State {
             // Fast path.
             unsafe { self.compute_par_blocks(blocks) };
         } else {
-            // We are unaligned; use the slow fallback.
-            for block in blocks {
-                self.proc_block(block);
-            }
+            unsafe { self.compute_unaligned_par_blocks(blocks) };
         }
     }
 
