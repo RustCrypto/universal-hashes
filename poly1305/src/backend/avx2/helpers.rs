@@ -9,7 +9,6 @@ use core::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
-use super::ParBlocks;
 use crate::{Block, Key};
 
 const fn set02(x3: u8, x2: u8, x1: u8, x0: u8) -> i32 {
@@ -986,18 +985,6 @@ impl Aligned4x130 {
 
     /// Aligns four 16-byte Poly1305 blocks at 26-bit boundaries within 32-bit words, and
     /// sets the high bit for each block.
-    #[target_feature(enable = "avx2")]
-    #[inline]
-    pub(super) unsafe fn from_par_blocks(src: &ParBlocks) -> Self {
-        let (lo, hi) = src.split_at(2);
-        let blocks_23 = _mm256_loadu_si256(hi.as_ptr().cast());
-        let blocks_01 = _mm256_loadu_si256(lo.as_ptr().cast());
-
-        Self::from_loaded_blocks(blocks_01, blocks_23)
-    }
-
-    /// Aligns four 16-byte Poly1305 blocks at 26-bit boundaries within 32-bit words, and
-    /// sets the high bit for each block.
     ///
     /// The four blocks must be in the following 32-bit word layout:
     ///      [b33, b32, b31, b30, b23, b22, b21, b20]
@@ -1668,6 +1655,31 @@ impl fmt::Display for Unreduced4x130 {
         )?;
         writeln!(f, ",")?;
         write!(f, "])")
+    }
+}
+
+impl Add<Unreduced4x130> for Unreduced4x130 {
+    type Output = Unreduced4x130;
+
+    /// Adds two products without reducing either of them first.
+    ///
+    /// Every limb of a product is the sum of five terms, each of which is a limb of
+    /// below 2^27.1 (a reduced value plus a block) multiplied by at most five times a
+    /// limb of below 2^26.1 (a reduced multiplier). A limb of a product is therefore
+    /// below 2^57.5, and the sum of two products is below 2^58.5. The upper limb has no
+    /// terms that are multiplied by five, so it is below 2^56.5 in the sum, which is
+    /// within what [`Unreduced4x130::reduce`] can carry out of it (2^58).
+    #[inline(always)]
+    fn add(self, other: Unreduced4x130) -> Unreduced4x130 {
+        unsafe {
+            Unreduced4x130 {
+                v0: _mm256_add_epi64(self.v0, other.v0),
+                v1: _mm256_add_epi64(self.v1, other.v1),
+                v2: _mm256_add_epi64(self.v2, other.v2),
+                v3: _mm256_add_epi64(self.v3, other.v3),
+                v4: _mm256_add_epi64(self.v4, other.v4),
+            }
+        }
     }
 }
 

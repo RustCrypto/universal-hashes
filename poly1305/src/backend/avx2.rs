@@ -20,7 +20,7 @@ use universal_hash::{
     UhfBackend,
     array::Array,
     common::{BlockSizeUser, ParBlocksSizeUser},
-    consts::{U4, U16},
+    consts::{U8, U16},
 };
 
 use crate::{Block, Key, Tag};
@@ -28,7 +28,7 @@ use crate::{Block, Key, Tag};
 mod helpers;
 use self::helpers::*;
 
-/// Four Poly1305 blocks (64-bytes)
+/// Eight Poly1305 blocks (128-bytes)
 type ParBlocks = universal_hash::ParBlocks<State>;
 
 #[derive(Copy, Clone)]
@@ -36,6 +36,8 @@ struct Initialized {
     p: Aligned4x130,
     m: SpacedMultiplier4x130,
     r4: PrecomputedMultiplier,
+    /// Computed the first time that eight blocks are processed at once.
+    r8: Option<PrecomputedMultiplier>,
 }
 
 #[derive(Clone)]
@@ -70,7 +72,12 @@ impl State {
         }
     }
 
-    /// Process four Poly1305 blocks at once.
+    /// Process eight Poly1305 blocks at once.
+    ///
+    /// The polynomial is evaluated four blocks at a time, where each step multiplies
+    /// the accumulator by R^4 and must complete before the next can start. This instead
+    /// computes `P <-- R^8 * P + R^4 * blocks[..4] + blocks[4..]`: the two
+    /// multiplications are independent, and share a single reduction.
     ///
     /// This is inlined into callers that enable AVX2, so that a loop over several sets of
     /// blocks doesn't make a function call for each of them. It enables AVX2 itself, so
@@ -86,7 +93,27 @@ impl State {
         assert!(self.partial_block.is_none());
         assert_eq!(self.num_cached_blocks, 0);
 
-        self.process_blocks(Aligned4x130::from_par_blocks(blocks));
+        let (first, second) = blocks.split_at(4);
+        let first = Aligned4x130::from_blocks(first.try_into().expect("four blocks"));
+        let second = Aligned4x130::from_blocks(second.try_into().expect("four blocks"));
+
+        if let Some(inner) = &mut self.initialized {
+            // This isn't written with a closure, because a closure wouldn't be compiled
+            // with AVX2 enabled.
+            let r4 = inner.r4;
+            let r8 = match inner.r8 {
+                Some(r8) => r8,
+                None => {
+                    let r8 = (r4 * r4).reduce().into();
+                    inner.r8 = Some(r8);
+                    r8
+                }
+            };
+            inner.p = ((&inner.p * r8) + (&first * r4)).reduce() + second;
+        } else {
+            self.process_blocks(first);
+            self.process_blocks(second);
+        }
     }
 
     /// Compute a Poly1305 block
@@ -132,7 +159,7 @@ impl State {
             // finalization).
             let (m, r4) = SpacedMultiplier4x130::new(self.r1, self.r2);
 
-            self.initialized = Some(Initialized { p, m, r4 });
+            self.initialized = Some(Initialized { p, m, r4, r8: None });
         }
     }
 
@@ -197,7 +224,7 @@ impl BlockSizeUser for State {
 }
 
 impl ParBlocksSizeUser for State {
-    type ParBlocksSize = U4;
+    type ParBlocksSize = U8;
 }
 
 impl UhfBackend for State {
