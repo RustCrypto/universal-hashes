@@ -51,9 +51,10 @@ pub(crate) struct State {
 
 impl State {
     /// Initialize Poly1305 [`State`] with the given key
-    pub(crate) fn new(key: &Key) -> Self {
+    #[target_feature(enable = "avx2")]
+    pub(crate) unsafe fn new(key: &Key) -> Self {
         // Prepare addition key and polynomial key.
-        let (k, r1) = unsafe { prepare_keys(key) };
+        let (k, r1) = prepare_keys(key);
 
         // Precompute R^2.
         let r2 = (r1 * r1).reduce();
@@ -70,6 +71,16 @@ impl State {
     }
 
     /// Process four Poly1305 blocks at once.
+    ///
+    /// This is inlined into callers that enable AVX2, so that a loop over several sets of
+    /// blocks doesn't make a function call for each of them. It enables AVX2 itself, so
+    /// that a caller which doesn't (such as a closure that wasn't inlined into
+    /// `update_with_backend`) makes a single call for each set of blocks.
+    ///
+    /// # Safety
+    ///
+    /// AVX2 must be available.
+    #[inline]
     #[target_feature(enable = "avx2")]
     pub(crate) unsafe fn compute_par_blocks(&mut self, blocks: &ParBlocks) {
         assert!(self.partial_block.is_none());
@@ -79,6 +90,7 @@ impl State {
     }
 
     /// Compute a Poly1305 block
+    #[inline]
     #[target_feature(enable = "avx2")]
     pub(crate) unsafe fn compute_block(&mut self, block: &Block, partial: bool) {
         // We can cache a single partial block.
@@ -99,8 +111,15 @@ impl State {
         self.process_blocks(Aligned4x130::from_blocks(&self.cached_blocks));
     }
 
-    /// Compute a Poly1305 block
-    #[target_feature(enable = "avx2")]
+    /// Adds four blocks to the polynomial.
+    ///
+    /// This is always inlined into its callers (which enable AVX2) so that the
+    /// polynomial can be kept in registers across a loop over the blocks.
+    ///
+    /// # Safety
+    ///
+    /// AVX2 must be available, and the caller must enable it.
+    #[inline(always)]
     unsafe fn process_blocks(&mut self, blocks: Aligned4x130) {
         if let Some(inner) = &mut self.initialized {
             // P <-- R^4 * P + blocks
@@ -182,10 +201,12 @@ impl ParBlocksSizeUser for State {
 }
 
 impl UhfBackend for State {
+    #[inline(always)]
     fn proc_block(&mut self, block: &Block) {
         unsafe { self.compute_block(block, false) };
     }
 
+    #[inline(always)]
     fn proc_par_blocks(&mut self, blocks: &ParBlocks) {
         if self.num_cached_blocks == 0 {
             // Fast path.
@@ -198,6 +219,7 @@ impl UhfBackend for State {
         }
     }
 
+    #[inline(always)]
     fn blocks_needed_to_align(&self) -> usize {
         if self.num_cached_blocks == 0 {
             // There are no cached blocks; fast path is available.

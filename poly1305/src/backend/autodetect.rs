@@ -26,7 +26,8 @@ impl State {
 
         let inner = if avx2_present {
             Inner {
-                avx2: ManuallyDrop::new(backend::avx2::State::new(key)),
+                // SAFETY: we have just checked that AVX2 is available.
+                avx2: ManuallyDrop::new(unsafe { backend::avx2::State::new(key) }),
             }
         } else {
             Inner {
@@ -47,9 +48,22 @@ impl State {
         }
     }
 
+    #[inline]
     pub(crate) fn update_with_backend(&mut self, f: impl UhfClosure<BlockSize = U16>) {
+        /// Runs the closure in a context where AVX2 is enabled, so that the backend's
+        /// block processing can be inlined into the closure's loop over the blocks.
+        #[inline]
+        #[target_feature(enable = "avx2")]
+        unsafe fn update_avx2(
+            state: &mut backend::avx2::State,
+            f: impl UhfClosure<BlockSize = U16>,
+        ) {
+            f.call(state);
+        }
+
         if self.token.get() {
-            unsafe { f.call(&mut *self.inner.avx2) }
+            // SAFETY: the token records that AVX2 is available.
+            unsafe { update_avx2(&mut self.inner.avx2, f) }
         } else {
             unsafe { f.call(&mut *self.inner.soft) }
         }

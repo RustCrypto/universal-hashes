@@ -51,6 +51,7 @@ fn write_130_wide(f: &mut fmt::Formatter<'_>, limbs: [u64; 5]) -> fmt::Result {
 
 /// Derives the Poly1305 addition and polynomial keys.
 #[target_feature(enable = "avx2")]
+#[inline]
 pub(super) unsafe fn prepare_keys(key: &Key) -> (AdditionKey, PrecomputedMultiplier) {
     // [k7, k6, k5, k4, k3, k2, k1, k0]
     let key = _mm256_loadu_si256(key.as_ptr().cast());
@@ -102,6 +103,7 @@ impl Aligned130 {
     /// Aligns a 16-byte Poly1305 block at 26-bit boundaries within 32-bit words, and sets
     /// the high bit.
     #[target_feature(enable = "avx2")]
+    #[inline]
     pub(super) unsafe fn from_block(block: &Block) -> Self {
         Aligned130::new(_mm256_or_si256(
             _mm256_and_si256(
@@ -119,6 +121,7 @@ impl Aligned130 {
     ///
     /// Assumes that the high bit is already correctly set for the partial block.
     #[target_feature(enable = "avx2")]
+    #[inline]
     pub(super) unsafe fn from_partial_block(block: &Block) -> Self {
         Aligned130::new(_mm256_and_si256(
             // Load the 128-bit block into a 256-bit vector.
@@ -130,6 +133,7 @@ impl Aligned130 {
 
     /// Splits a 130-bit integer into five 26-bit limbs.
     #[target_feature(enable = "avx2")]
+    #[inline]
     unsafe fn new(x: __m256i) -> Self {
         // Starting from a 130-bit integer split across 32-bit words:
         //     [0, 0, 0, [0; 30] || x4[2..0], x3, x2, x1, x0]
@@ -197,6 +201,7 @@ impl Aligned130 {
 impl Add<Aligned130> for Aligned130 {
     type Output = Aligned130;
 
+    #[inline(always)]
     fn add(self, other: Aligned130) -> Aligned130 {
         // With 26-bit limbs inside 32-bit words, there is plenty of space for unreduced
         // addition.
@@ -212,6 +217,7 @@ pub(super) struct PrecomputedMultiplier {
 }
 
 impl From<Aligned130> for PrecomputedMultiplier {
+    #[inline(always)]
     fn from(r: Aligned130) -> Self {
         unsafe {
             // Precompute 5*R.
@@ -236,6 +242,7 @@ impl From<Aligned130> for PrecomputedMultiplier {
 impl Mul<PrecomputedMultiplier> for PrecomputedMultiplier {
     type Output = Unreduced130;
 
+    #[inline(always)]
     fn mul(self, other: PrecomputedMultiplier) -> Unreduced130 {
         // Pass through to `self.a` for multiplication.
         Aligned130(self.a) * other
@@ -539,6 +546,7 @@ impl Aligned2x130 {
     ///
     /// Panics if `src.len() < 32`.
     #[target_feature(enable = "avx2")]
+    #[inline]
     pub(super) unsafe fn from_blocks(src: &[Block; 2]) -> Self {
         Aligned2x130 {
             v0: Aligned130::from_block(&src[0]),
@@ -835,6 +843,7 @@ impl Add<Aligned130> for Aligned2x130 {
     type Output = Aligned2x130;
 
     /// Adds `other` into the lower integer of `self`.
+    #[inline(always)]
     fn add(self, other: Aligned130) -> Aligned2x130 {
         Aligned2x130 {
             v0: self.v0 + other,
@@ -855,6 +864,7 @@ pub(super) struct SpacedMultiplier4x130 {
 impl SpacedMultiplier4x130 {
     /// Returns `(multipler, R^4)` given `(R^1, R^2)`.
     #[target_feature(enable = "avx2")]
+    #[inline]
     pub(super) unsafe fn new(
         r1: PrecomputedMultiplier,
         r2: PrecomputedMultiplier,
@@ -965,6 +975,7 @@ impl Aligned4x130 {
     ///
     /// Panics if `src.len() < 64`.
     #[target_feature(enable = "avx2")]
+    #[inline]
     pub(super) unsafe fn from_blocks(src: &[Block; 4]) -> Self {
         let (lo, hi) = src.split_at(2);
         let blocks_23 = _mm256_loadu_si256(hi.as_ptr().cast());
@@ -976,6 +987,7 @@ impl Aligned4x130 {
     /// Aligns four 16-byte Poly1305 blocks at 26-bit boundaries within 32-bit words, and
     /// sets the high bit for each block.
     #[target_feature(enable = "avx2")]
+    #[inline]
     pub(super) unsafe fn from_par_blocks(src: &ParBlocks) -> Self {
         let (lo, hi) = src.split_at(2);
         let blocks_23 = _mm256_loadu_si256(hi.as_ptr().cast());
@@ -991,6 +1003,7 @@ impl Aligned4x130 {
     ///      [b33, b32, b31, b30, b23, b22, b21, b20]
     ///      [b13, b12, b11, b10, b03, b02, b01, b00]
     #[target_feature(enable = "avx2")]
+    #[inline]
     unsafe fn from_loaded_blocks(blocks_01: __m256i, blocks_23: __m256i) -> Self {
         // 26-bit mask on each 32-bit word.
         let mask_26 = _mm256_set1_epi32(0x3ffffff);
@@ -1812,6 +1825,7 @@ impl Add<Aligned130> for AdditionKey {
             let k = self.0;
 
             /// Reduce to an integer below 2^130.
+            #[inline(always)]
             unsafe fn propagate_carry(x: __m256i) -> __m256i {
                 // t = [
                 //     0,
@@ -1928,6 +1942,7 @@ impl Add<Aligned130> for AdditionKey {
             );
 
             // Ensure that all carries are handled
+            #[inline(always)]
             unsafe fn propagate_carry_32(x: __m256i) -> __m256i {
                 // [
                 //     (l4 % 2^32) + (l3 >> 32),
@@ -1972,6 +1987,7 @@ impl Add<Aligned130> for AdditionKey {
 pub(super) struct IntegerTag(__m128i);
 
 impl From<AdditionKey> for IntegerTag {
+    #[inline(always)]
     fn from(k: AdditionKey) -> Self {
         unsafe {
             // There was no polynomial to add.
@@ -1984,6 +2000,7 @@ impl From<AdditionKey> for IntegerTag {
 }
 
 impl IntegerTag {
+    #[inline(always)]
     pub(super) fn write(self, tag: &mut [u8]) {
         unsafe {
             _mm_storeu_si128(tag.as_mut_ptr().cast(), self.0);
