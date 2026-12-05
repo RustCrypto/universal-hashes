@@ -30,8 +30,24 @@ mod fuzz;
 ))]
 use crate::backend::autodetect::State;
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little",
+    not(poly1305_backend = "soft")
+))]
+use crate::backend::neon::State;
+
 #[cfg(not(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
+    any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        )
+    ),
     not(poly1305_backend = "soft")
 )))]
 use crate::backend::soft::State;

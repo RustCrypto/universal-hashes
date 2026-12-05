@@ -32,12 +32,14 @@ USE AT YOUR OWN RISK!
 This crate has received one [security audit by NCC Group][7], with no significant
 findings. We would like to thank [MobileCoin][8] for funding the audit.
 
-NOTE: the audit predates the AVX2 backend, which has not yet been audited.
+NOTE: the audit predates the AVX2 and NEON backends, which have not yet been
+audited.
 
 All implementations contained in the crate are designed to execute in constant
-time, either by relying on hardware intrinsics (e.g. AVX2 on x86/x86_64), or
-using a portable implementation which is only constant time on processors which
-implement constant-time multiplication.
+time, either by relying on hardware intrinsics (AVX2 on x86/x86_64, and NEON on
+AArch64), or using a portable implementation which is only constant time on
+processors which implement constant-time multiplication. The NEON backend also
+uses scalar multiplication when finalizing a tag.
 
 It is not suitable for use on processors with a variable-time multiplication
 operation (e.g. short circuit on multiply-by-zero / multiply-by-one, such as
