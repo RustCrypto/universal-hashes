@@ -12,4 +12,10 @@ pub(crate) mod avx2;
 ))]
 pub(crate) mod autodetect;
 
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(poly1305_backend = "soft")
+))]
+pub(crate) mod simd;
+
 pub(crate) mod soft;
