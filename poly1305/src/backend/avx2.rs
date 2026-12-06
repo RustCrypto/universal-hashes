@@ -1,210 +1,181 @@
 //! AVX2 implementation of the Poly1305 state machine.
-
-// The State struct and its logic was originally derived from Goll and Gueron's AVX2 C
-// code:
-//     [Vectorization of Poly1305 message authentication code](https://ieeexplore.ieee.org/document/7113463)
-//
-// which was sourced from Bhattacharyya and Sarkar's modified variant:
-//     [Improved SIMD Implementation of Poly1305](https://eprint.iacr.org/2019/842)
-//     https://github.com/Sreyosi/Improved-SIMD-Implementation-of-Poly1305
-//
-// The logic has been extensively rewritten and documented, and several bugs in the
-// original C code were fixed.
-//
-// Note that State only implements the original Goll-Gueron algorithm, not the
-// optimisations provided by Bhattacharyya and Sarkar. The latter require the message
-// length to be known, which is incompatible with the streaming API of UniversalHash.
+//!
+//! The state machine itself is [`simd::State`]; this provides its arithmetic.
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use universal_hash::{
-    UhfBackend,
-    array::Array,
-    common::{BlockSizeUser, ParBlocksSizeUser},
-    consts::{U4, U16},
-};
+use universal_hash::array::Array;
 
+use super::simd::{self, Arithmetic, ParBlocks};
 use crate::{Block, Key, Tag};
 
 mod helpers;
 use self::helpers::*;
 
-/// Four Poly1305 blocks (64-bytes)
-type ParBlocks = universal_hash::ParBlocks<State>;
+/// The Poly1305 state machine, using AVX2.
+pub(crate) type State = simd::State<Avx2>;
 
-#[derive(Copy, Clone)]
-struct Initialized {
-    p: Aligned4x130,
-    m: SpacedMultiplier4x130,
-    r4: PrecomputedMultiplier,
-}
+/// Poly1305 arithmetic on four lanes of 26-bit limbs, using AVX2.
+pub(crate) struct Avx2;
 
-#[derive(Clone)]
-pub(crate) struct State {
-    k: AdditionKey,
-    r1: PrecomputedMultiplier,
-    r2: PrecomputedMultiplier,
-    initialized: Option<Initialized>,
-    cached_blocks: [Block; 4],
-    num_cached_blocks: usize,
-    partial_block: Option<Block>,
-}
+impl Arithmetic for Avx2 {
+    type AdditionKey = AdditionKey;
+    type Multiplier = PrecomputedMultiplier;
+    type Integer = Aligned130;
+    type Lanes = Limbs4x130;
+    type LanesMultiplier = BroadcastMultiplier;
+    type Merger = SpacedMultiplier4x130;
 
-impl State {
-    /// Initialize Poly1305 [`State`] with the given key
-    pub(crate) fn new(key: &Key) -> Self {
-        // Prepare addition key and polynomial key.
-        let (k, r1) = unsafe { prepare_keys(key) };
-
-        // Precompute R^2.
-        let r2 = (r1 * r1).reduce();
-
-        State {
-            k,
-            r1,
-            r2: r2.into(),
-            initialized: None,
-            cached_blocks: [Block::default(); 4],
-            num_cached_blocks: 0,
-            partial_block: None,
+    #[inline]
+    unsafe fn new(key: &Key) -> State {
+        #[inline]
+        #[target_feature(enable = "avx2")]
+        unsafe fn new_avx2(key: &Key) -> State {
+            State::new_inner(key)
         }
+
+        new_avx2(key)
     }
 
-    /// Process four Poly1305 blocks at once.
-    #[target_feature(enable = "avx2")]
-    pub(crate) unsafe fn compute_par_blocks(&mut self, blocks: &ParBlocks) {
-        assert!(self.partial_block.is_none());
-        assert_eq!(self.num_cached_blocks, 0);
+    #[inline]
+    unsafe fn compute_fourth_block(state: &mut State, block: &Block) {
+        #[inline(never)]
+        #[target_feature(enable = "avx2")]
+        unsafe fn compute_fourth_block_avx2(state: &mut State, block: &Block) {
+            state.compute_fourth_block_inner(block);
+        }
 
-        self.process_blocks(Aligned4x130::from_par_blocks(blocks));
+        compute_fourth_block_avx2(state, block);
     }
 
-    /// Compute a Poly1305 block
-    #[target_feature(enable = "avx2")]
-    pub(crate) unsafe fn compute_block(&mut self, block: &Block, partial: bool) {
-        // We can cache a single partial block.
-        if partial {
-            assert!(self.partial_block.is_none());
-            self.partial_block = Some(*block);
-            return;
+    #[inline(always)]
+    unsafe fn compute_par_blocks(state: &mut State, blocks: &ParBlocks<Self>) {
+        #[inline]
+        #[target_feature(enable = "avx2")]
+        unsafe fn compute_par_blocks_avx2(state: &mut State, blocks: &ParBlocks<Avx2>) {
+            state.compute_par_blocks_inner(blocks);
         }
 
-        self.cached_blocks[self.num_cached_blocks].copy_from_slice(block);
-        if self.num_cached_blocks < 3 {
-            self.num_cached_blocks += 1;
-            return;
-        } else {
-            self.num_cached_blocks = 0;
-        }
-
-        self.process_blocks(Aligned4x130::from_blocks(&self.cached_blocks));
+        compute_par_blocks_avx2(state, blocks);
     }
 
-    /// Compute a Poly1305 block
-    #[target_feature(enable = "avx2")]
-    unsafe fn process_blocks(&mut self, blocks: Aligned4x130) {
-        if let Some(inner) = &mut self.initialized {
-            // P <-- R^4 * P + blocks
-            inner.p = (&inner.p * inner.r4).reduce() + blocks;
-        } else {
-            // Initialize the polynomial.
-            let p = blocks;
-
-            // Initialize the multiplier (used to merge down the polynomial during
-            // finalization).
-            let (m, r4) = SpacedMultiplier4x130::new(self.r1, self.r2);
-
-            self.initialized = Some(Initialized { p, m, r4 });
+    #[inline]
+    unsafe fn compute_unaligned_par_blocks(state: &mut State, blocks: &ParBlocks<Self>) {
+        #[inline(never)]
+        #[target_feature(enable = "avx2")]
+        unsafe fn compute_unaligned_par_blocks_avx2(state: &mut State, blocks: &ParBlocks<Avx2>) {
+            state.compute_unaligned_par_blocks_inner(blocks);
         }
+
+        compute_unaligned_par_blocks_avx2(state, blocks);
     }
 
-    /// Finalize output producing a [`Tag`]
-    #[target_feature(enable = "avx2")]
-    pub(crate) unsafe fn finalize(&mut self) -> Tag {
-        assert!(self.num_cached_blocks < 4);
-        let mut data = &self.cached_blocks[..];
-
-        // T ← R◦T
-        // P = T_0 + T_1 + T_2 + T_3
-        let mut p = self
-            .initialized
-            .take()
-            .map(|inner| (inner.p * inner.m).sum().reduce());
-
-        if self.num_cached_blocks >= 2 {
-            // Compute 32 byte block (remaining data < 64 bytes)
-            let mut c = Aligned2x130::from_blocks(data[..2].try_into().unwrap());
-            if let Some(p) = p {
-                c = c + p;
-            }
-            p = Some(c.mul_and_sum(self.r1, self.r2).reduce());
-            data = &data[2..];
-            self.num_cached_blocks -= 2;
+    #[inline]
+    unsafe fn finalize(state: &mut State) -> Tag {
+        #[target_feature(enable = "avx2")]
+        unsafe fn finalize_avx2(state: &mut State) -> Tag {
+            state.finalize_inner()
         }
 
-        if self.num_cached_blocks == 1 {
-            // Compute 16 byte block (remaining data < 32 bytes)
-            let mut c = Aligned130::from_block(&data[0]);
-            if let Some(p) = p {
-                c = c + p;
-            }
-            p = Some((c * self.r1).reduce());
-            self.num_cached_blocks -= 1;
-        }
+        finalize_avx2(state)
+    }
 
-        if let Some(block) = &self.partial_block {
-            // Compute last block (remaining data < 16 bytes)
-            let mut c = Aligned130::from_partial_block(block);
-            if let Some(p) = p {
-                c = c + p;
-            }
-            p = Some((c * self.r1).reduce());
-        }
+    #[inline(always)]
+    unsafe fn prepare_keys(key: &Key) -> (AdditionKey, PrecomputedMultiplier) {
+        prepare_keys(key)
+    }
 
-        // Compute tag: p + k mod 2^128
+    #[inline(always)]
+    unsafe fn mul_multipliers(
+        a: PrecomputedMultiplier,
+        b: PrecomputedMultiplier,
+    ) -> PrecomputedMultiplier {
+        (a * b).reduce().into()
+    }
+
+    #[inline(always)]
+    unsafe fn broadcast(m: PrecomputedMultiplier) -> BroadcastMultiplier {
+        m.into()
+    }
+
+    #[inline(always)]
+    unsafe fn merger(
+        r1: PrecomputedMultiplier,
+        r2: PrecomputedMultiplier,
+    ) -> (SpacedMultiplier4x130, PrecomputedMultiplier) {
+        SpacedMultiplier4x130::new(r1, r2)
+    }
+
+    #[inline(always)]
+    unsafe fn load_blocks(blocks: &[Block; 4]) -> Limbs4x130 {
+        Limbs4x130::from_blocks(blocks)
+    }
+
+    #[inline(always)]
+    unsafe fn mul_add(p: &Limbs4x130, m: &BroadcastMultiplier, blocks: Limbs4x130) -> Limbs4x130 {
+        (p * m).reduce() + blocks
+    }
+
+    #[inline(always)]
+    unsafe fn mul_add_two(
+        p: &Limbs4x130,
+        m2: &BroadcastMultiplier,
+        first: &Limbs4x130,
+        m1: &BroadcastMultiplier,
+        second: Limbs4x130,
+    ) -> Limbs4x130 {
+        ((p * m2) + (first * m1)).reduce() + second
+    }
+
+    #[inline(always)]
+    unsafe fn merge(p: Limbs4x130, m: SpacedMultiplier4x130) -> Aligned130 {
+        (p.pack() * m).sum().reduce()
+    }
+
+    #[inline(always)]
+    unsafe fn absorb_two_blocks(
+        p: Option<Aligned130>,
+        blocks: &[Block; 2],
+        r1: PrecomputedMultiplier,
+        r2: PrecomputedMultiplier,
+    ) -> Aligned130 {
+        let mut c = Aligned2x130::from_blocks(blocks);
+        if let Some(p) = p {
+            c = c + p;
+        }
+        c.mul_and_sum(r1, r2).reduce()
+    }
+
+    #[inline(always)]
+    unsafe fn absorb_block(
+        p: Option<Aligned130>,
+        block: &Block,
+        r1: PrecomputedMultiplier,
+    ) -> Aligned130 {
+        let mut c = Aligned130::from_block(block);
+        if let Some(p) = p {
+            c = c + p;
+        }
+        (c * r1).reduce()
+    }
+
+    #[inline(always)]
+    unsafe fn absorb_partial_block(
+        p: Option<Aligned130>,
+        block: &Block,
+        r1: PrecomputedMultiplier,
+    ) -> Aligned130 {
+        let mut c = Aligned130::from_partial_block(block);
+        if let Some(p) = p {
+            c = c + p;
+        }
+        (c * r1).reduce()
+    }
+
+    #[inline(always)]
+    unsafe fn tag(k: AdditionKey, p: Option<Aligned130>) -> Tag {
         let mut tag = Array::<u8, _>::default();
-        let tag_int = if let Some(p) = p {
-            self.k + p
-        } else {
-            self.k.into()
-        };
+        let tag_int = if let Some(p) = p { k + p } else { k.into() };
         tag_int.write(tag.as_mut_slice());
-
         tag
-    }
-}
-
-impl BlockSizeUser for State {
-    type BlockSize = U16;
-}
-
-impl ParBlocksSizeUser for State {
-    type ParBlocksSize = U4;
-}
-
-impl UhfBackend for State {
-    fn proc_block(&mut self, block: &Block) {
-        unsafe { self.compute_block(block, false) };
-    }
-
-    fn proc_par_blocks(&mut self, blocks: &ParBlocks) {
-        if self.num_cached_blocks == 0 {
-            // Fast path.
-            unsafe { self.compute_par_blocks(blocks) };
-        } else {
-            // We are unaligned; use the slow fallback.
-            for block in blocks {
-                self.proc_block(block);
-            }
-        }
-    }
-
-    fn blocks_needed_to_align(&self) -> usize {
-        if self.num_cached_blocks == 0 {
-            // There are no cached blocks; fast path is available.
-            0
-        } else {
-            // There are cached blocks; report how many more we need.
-            self.cached_blocks.len() - self.num_cached_blocks
-        }
     }
 }

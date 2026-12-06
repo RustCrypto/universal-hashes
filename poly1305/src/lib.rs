@@ -30,8 +30,24 @@ mod fuzz;
 ))]
 use crate::backend::autodetect::State;
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little",
+    not(poly1305_backend = "soft")
+))]
+use crate::backend::neon::State;
+
 #[cfg(not(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
+    any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        )
+    ),
     not(poly1305_backend = "soft")
 )))]
 use crate::backend::soft::State;
@@ -98,8 +114,18 @@ impl Poly1305 {
     pub fn compute_unpadded(mut self, data: &[u8]) -> Tag {
         let (blocks, remaining) = Block::slice_as_chunks(data);
 
-        for block in blocks {
-            self.state.compute_block(block, false);
+        // Keep the eight-block loop out of the short-message path. A short final
+        // block still needs the unpadded encoding below.
+        #[inline(never)]
+        fn update_long(mac: &mut Poly1305, blocks: &[Block]) {
+            mac.update(blocks);
+        }
+        if blocks.len() >= 8 {
+            update_long(&mut self, blocks);
+        } else {
+            for block in blocks {
+                self.state.compute_block(block, false);
+            }
         }
 
         if !remaining.is_empty() {
@@ -136,3 +162,82 @@ impl Drop for Poly1305 {
     any(fuzzing, test)
 ))]
 pub use crate::fuzz::fuzz_avx2;
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use universal_hash::{KeyInit, UniversalHash};
+
+    use crate::{BLOCK_SIZE, Block, Key, Poly1305, backend::soft};
+
+    /// A small deterministic generator of test data.
+    struct Xorshift(u64);
+
+    impl Xorshift {
+        fn fill(&mut self, bytes: &mut [u8]) {
+            for byte in bytes {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                *byte = (self.0 >> 32) as u8;
+            }
+        }
+    }
+
+    pub(crate) fn keys() -> [Key; 4] {
+        let mut rng = Xorshift(0x243f_6a88_85a3_08d3);
+        let mut random = Key::default();
+        rng.fill(&mut random);
+
+        let mut max_r = Key::default();
+        max_r.fill(0xff);
+
+        let mut max_r_zero_k = max_r;
+        max_r_zero_k[16..].fill(0);
+
+        [random, max_r, max_r_zero_k, Key::default()]
+    }
+
+    pub(crate) fn messages() -> impl Iterator<Item = [u8; 600]> {
+        let mut rng = Xorshift(0x1319_8a2e_0370_7344);
+        let mut random = [0; 600];
+        rng.fill(&mut random);
+
+        [random, [0xff; 600], [0; 600]].into_iter()
+    }
+
+    /// The tag that the software backend computes over `data`, with a final partial
+    /// block handled as `Poly1305::compute_unpadded` does.
+    pub(crate) fn soft_unpadded(key: &Key, data: &[u8]) -> Block {
+        let mut state = soft::State::new(key);
+        let (blocks, remaining) = Block::slice_as_chunks(data);
+        for block in blocks {
+            state.compute_block(block, false);
+        }
+        if !remaining.is_empty() {
+            let mut block = Block::default();
+            block[..remaining.len()].copy_from_slice(remaining);
+            block[remaining.len()] = 1;
+            state.compute_block(&block, true);
+        }
+        state.finalize()
+    }
+
+    #[test]
+    fn unpadded_after_full_blocks_matches_soft() {
+        for key in keys() {
+            for message in messages() {
+                for prefix in (0..=128).step_by(BLOCK_SIZE) {
+                    let mut mac = Poly1305::new(&key);
+                    mac.update_padded(&message[..prefix]);
+                    for end in prefix..=message.len() {
+                        assert_eq!(
+                            mac.clone().compute_unpadded(&message[prefix..end]),
+                            soft_unpadded(&key, &message[..end]),
+                            "prefix {prefix}, end {end}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

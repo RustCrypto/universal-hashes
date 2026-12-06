@@ -2,7 +2,8 @@ use crate::{Block, Key, backend};
 
 /// Helper function for fuzzing the AVX2 backend.
 pub fn fuzz_avx2(key: &Key, data: &[u8]) {
-    let mut avx2 = backend::avx2::State::new(key);
+    // SAFETY: this function is only compiled when AVX2 is statically enabled.
+    let mut avx2 = unsafe { backend::avx2::State::new(key) };
     let mut soft = backend::soft::State::new(key);
     let (blocks, remaining) = Block::slice_as_chunks(data);
 
