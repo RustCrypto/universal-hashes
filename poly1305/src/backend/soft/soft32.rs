@@ -1,4 +1,5 @@
-//! Software implementation of the Poly1305 state machine.
+//! Software implementation of the Poly1305 state machine with 26-bit limbs, for targets
+//! without a fast 64-bit multiplication.
 
 // Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
 // http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
