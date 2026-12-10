@@ -74,7 +74,7 @@ pub(super) unsafe fn prepare_keys(key: &Key) -> (AdditionKey, PrecomputedMultipl
 ///
 /// The top three 32-bit words of the underlying 256-bit vector are ignored.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Aligned130(pub(super) __m256i);
+pub(crate) struct Aligned130(pub(super) __m256i);
 
 impl fmt::Display for Aligned130 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -210,7 +210,7 @@ impl Add<Aligned130> for Aligned130 {
 
 /// A pre-computed multiplier.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct PrecomputedMultiplier {
+pub(crate) struct PrecomputedMultiplier {
     pub(super) a: __m256i,
     pub(super) a_5: __m256i,
 }
@@ -415,7 +415,7 @@ impl Mul<PrecomputedMultiplier> for Aligned130 {
 ///
 /// Represented internally with 64-bit limbs.
 #[derive(Copy, Clone, Debug)]
-pub(super) struct Unreduced130 {
+pub(crate) struct Unreduced130 {
     v0: __m256i,
     v1: __m256i,
 }
@@ -523,7 +523,7 @@ unsafe fn red(v1: __m256i, v0: __m256i) -> (__m256i, __m256i) {
 
 /// A pair of `Aligned130`s.
 #[derive(Clone, Debug)]
-pub(super) struct Aligned2x130 {
+pub(crate) struct Aligned2x130 {
     v0: Aligned130,
     v1: Aligned130,
 }
@@ -854,7 +854,7 @@ impl Add<Aligned130> for Aligned2x130 {
 /// A multiplier that takes 130-bit integers `(x3, x2, x1, x0)` and computes
 /// `(x3·R^4, x2·R^3, x1·R^2, x0·R) mod 2^130 - 5`.
 #[derive(Copy, Clone, Debug)]
-pub(super) struct SpacedMultiplier4x130 {
+pub(crate) struct SpacedMultiplier4x130 {
     v0: __m256i,
     v1: __m256i,
     r1: PrecomputedMultiplier,
@@ -896,7 +896,7 @@ impl SpacedMultiplier4x130 {
 /// Unlike `Aligned2x130` which wraps two `Aligned130`s, this struct represents the four
 /// integers as 20 limbs spread across three 256-bit vectors.
 #[derive(Copy, Clone, Debug)]
-pub(super) struct Aligned4x130 {
+pub(crate) struct Aligned4x130 {
     v0: __m256i,
     v1: __m256i,
     v2: __m256i,
@@ -1454,7 +1454,7 @@ impl Mul<SpacedMultiplier4x130> for Aligned4x130 {
 /// multiplication; this layout needs none, so it is the one used for the polynomial
 /// while blocks are being added to it.
 #[derive(Copy, Clone, Debug)]
-pub(super) struct Limbs4x130([__m256i; 5]);
+pub(crate) struct Limbs4x130([__m256i; 5]);
 
 impl Limbs4x130 {
     /// Aligns four 16-byte Poly1305 blocks at 26-bit boundaries, and sets the high bit
@@ -1532,7 +1532,7 @@ impl Add<Limbs4x130> for Limbs4x130 {
 /// A multiplier with each of its limbs broadcast to a vector of its own, for multiplying
 /// all four integers of a [`Limbs4x130`] by the same value.
 #[derive(Copy, Clone, Debug)]
-pub(super) struct BroadcastMultiplier {
+pub(crate) struct BroadcastMultiplier {
     /// `[r_0, r_1, r_2, r_3, r_4]`
     r: [__m256i; 5],
     /// `[5·r_1, 5·r_2, 5·r_3, 5·r_4]`
@@ -1632,7 +1632,7 @@ impl Mul<&BroadcastMultiplier> for &Limbs4x130 {
 
 /// The unreduced output of a multiplication of four 130-bit integers.
 #[derive(Clone, Debug)]
-pub(super) struct Unreduced4x130 {
+pub(crate) struct Unreduced4x130 {
     v0: __m256i,
     v1: __m256i,
     v2: __m256i,
@@ -1864,7 +1864,7 @@ impl Unreduced4x130 {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct AdditionKey(__m256i);
+pub(crate) struct AdditionKey(__m256i);
 
 impl Add<Aligned130> for AdditionKey {
     type Output = IntegerTag;
@@ -2039,7 +2039,7 @@ impl Add<Aligned130> for AdditionKey {
     }
 }
 
-pub(super) struct IntegerTag(__m128i);
+pub(crate) struct IntegerTag(__m128i);
 
 impl From<AdditionKey> for IntegerTag {
     #[inline(always)]
