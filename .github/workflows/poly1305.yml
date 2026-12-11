@@ -21,6 +21,24 @@ env:
   RUSTFLAGS: "-Dwarnings"
 
 jobs:
+  checkct:
+    name: RV64GC constant-time checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the stable build
+        uses: RustCrypto/cargo-checkct@11ada1b1dd9afad3360de627606f44eca0c68cdc # RV64GC support
+        with:
+          directory: poly1305
+          timeout: 120
+      - name: Check the MSRV build
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal --target riscv64gc-unknown-none-elf
+          rustup override set --path checkct 1.85.0
+          cargo checkct run --dir . --timeout 120
+
   build:
     runs-on: ubuntu-latest
     strategy:
