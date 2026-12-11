@@ -34,9 +34,11 @@ pub(crate) mod neon;
 ))]
 pub(crate) mod simd;
 
-// The NEON backend is selected at compile time, and then only uses this for its tests.
+// The NEON backend is selected at compile time, and then only uses this for its tests
+// and for `crate::hazmat`.
 #[cfg(any(
     test,
+    target_pointer_width = "64",
     not(all(
         target_arch = "aarch64",
         target_feature = "neon",
