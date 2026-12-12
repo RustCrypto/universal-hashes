@@ -24,3 +24,21 @@ pub fn update_blocks() {
     black_box(&mut mac).update(black_box(&blocks));
     black_box(mac.finalize());
 }
+
+// Exercise the scalar arithmetic as inlined into a caller outside the crate.
+#[checkct]
+pub fn field_element() {
+    use poly1305::{
+        hazmat::{FieldElement, Multiplier},
+        universal_hash::consts::U16,
+    };
+
+    let (key, blocks) = inputs();
+    let (r, s) = key.split_ref::<U16>();
+    let r = Multiplier::new(r);
+    let mut h = FieldElement::ZERO;
+    let [aad, block] = black_box(&blocks);
+    h.absorb_padded(&aad[..12], &r);
+    h.absorb_block(block, &r);
+    black_box(h.to_tag(s));
+}
