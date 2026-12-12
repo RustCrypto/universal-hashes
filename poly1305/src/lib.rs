@@ -16,6 +16,14 @@ use universal_hash::{
 
 mod backend;
 
+// Include 64-bit CPUs with a 32-bit pointer ABI, such as x86-64 x32.
+#[cfg(any(
+    target_pointer_width = "64",
+    target_arch = "x86_64",
+    target_arch = "aarch64"
+))]
+pub mod hazmat;
+
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
     not(poly1305_backend = "soft"),

@@ -32,8 +32,8 @@ USE AT YOUR OWN RISK!
 This crate has received one [security audit by NCC Group][7], with no significant
 findings. We would like to thank [MobileCoin][8] for funding the audit.
 
-NOTE: the audit predates the AVX2 and NEON backends, which have not yet been
-audited.
+The audit predates the AVX2, NEON, and 64-bit software backends, which have
+not yet been audited.
 
 All implementations contained in the crate are designed to execute in constant
 time, either by relying on hardware intrinsics (AVX2 on x86/x86_64, and NEON on
