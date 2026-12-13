@@ -50,6 +50,7 @@
 
 use crate::{Block, Tag};
 use core::fmt;
+use universal_hash::consts::U8;
 
 /// The clamped Poly1305 multiplier `r`.
 ///
@@ -123,7 +124,8 @@ impl FieldElement {
 
         // The top limb is at most 5 after reduction and at most 7 after adding
         // the block, its carry, and the high bit. Each limb of r is below 2^60.
-        let (h0, h1, carry) = add(h0, h1, u128::from_le_bytes(block.0));
+        let (m0, m1) = block.split_ref::<U8>();
+        let (h0, h1, carry) = add(h0, h1, u64::from_le_bytes(m0.0), u64::from_le_bytes(m1.0));
         let h2 = h2 + carry + u64::from(!partial);
 
         // h *= r
@@ -134,10 +136,11 @@ impl FieldElement {
 
         // Fold the part c above bit 129 back in as 5*c = 4*c + c.
         // The two remaining bits plus at most two carries give h2 <= 5.
-        let high = u128::from(d2 as u64) | (u128::from(d3) << 64);
-        let h2 = (d2 as u64) & 3;
-        let (lo, hi, c0) = add(d0 as u64, d1 as u64, high & !3);
-        let (lo, hi, c1) = add(lo, hi, high >> 2);
+        let d2 = d2 as u64;
+        let h2 = d2 & 3;
+        let (lo, hi, c0) = add(d0 as u64, d1 as u64, d2 & !3, d3);
+        let c = (u128::from(d2) | (u128::from(d3) << 64)) >> 2;
+        let (lo, hi, c1) = add(lo, hi, c as u64, (c >> 64) as u64);
         self.0 = [lo, hi, h2 + c0 + c1];
     }
 
@@ -176,11 +179,12 @@ impl zeroize::DefaultIsZeroes for FieldElement {}
 // Keep carry detection at native width. A u128 overflow comparison can
 // compile to a secret-dependent branch on RV64.
 #[inline(always)]
-fn add(lo: u64, hi: u64, rhs: u128) -> (u64, u64, u64) {
-    let (lo, c0) = lo.overflowing_add(rhs as u64);
-    let (hi, c1) = hi.overflowing_add((rhs >> 64) as u64);
+fn add(lo: u64, hi: u64, rhs_lo: u64, rhs_hi: u64) -> (u64, u64, u64) {
+    let (lo, c0) = lo.overflowing_add(rhs_lo);
+    let (hi, c1) = hi.overflowing_add(rhs_hi);
     let (hi, c2) = hi.overflowing_add(u64::from(c0));
-    (lo, hi, u64::from(c1) + u64::from(c2))
+    // If the high sum wrapped, it is at most u64::MAX - 1, so adding c0 cannot wrap.
+    (lo, hi, u64::from(c1 | c2))
 }
 
 #[cfg(test)]
