@@ -3,7 +3,7 @@ name = "driver"
 version = "0.0.0"
 publish = false
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 
 [dependencies]
 checkct_macros = { path = "../checkct_macros" }
