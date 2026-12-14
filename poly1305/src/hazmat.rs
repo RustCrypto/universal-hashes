@@ -184,7 +184,7 @@ fn add(lo: u64, hi: u64, rhs_lo: u64, rhs_hi: u64) -> (u64, u64, u64) {
     let (hi, c1) = hi.overflowing_add(rhs_hi);
     let (hi, c2) = hi.overflowing_add(u64::from(c0));
     // If the high sum wrapped, it is at most u64::MAX - 1, so adding c0 cannot wrap.
-    (lo, hi, u64::from(c1 | c2))
+    (lo, hi, u64::from(c1) + u64::from(c2))
 }
 
 #[cfg(test)]
