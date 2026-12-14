@@ -1,0 +1,102 @@
+name: Retry macOS runner allocation
+
+on:
+  workflow_run:
+    workflows: [polyval]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    # Allow two retries after the initial attempt, including any manual reruns.
+    if: >-
+      github.event.workflow_run.path == '.github/workflows/polyval.yml' &&
+      (github.event.workflow_run.event == 'pull_request' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'master' &&
+        github.event.workflow_run.head_repository.full_name == github.repository)) &&
+      (github.event.workflow_run.conclusion == 'failure' ||
+       github.event.workflow_run.conclusion == 'cancelled') &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Use only GitHub's API. Never check out or run code from the triggering PR.
+    permissions:
+      actions: write
+      checks: read
+      pull-requests: read
+    concurrency:
+      group: retry-macos-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - name: Identify an unassigned macOS job
+        id: candidate
+        run: |
+          # Inspect the latest execution of each job, including partial reruns.
+          gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=all&per_page=100" |
+            jq -sr --argjson attempt "$ATTEMPT" '
+              [.[].jobs[]] | group_by(.name) | map(max_by([.run_attempt, .id])) |
+              map(select(.conclusion | IN("success", "skipped", "neutral") | not)) |
+              select(length == 1) | .[0] |
+              select(.name == "test-autodetect (aarch64-apple-darwin, stable, macos-latest)") |
+              select(.run_attempt == $attempt and .status == "completed") |
+              select(.conclusion == "cancelled" or .conclusion == "failure") |
+              select(.labels | index("macos-latest")) |
+              select((.runner_id // 0) == 0 and (.runner_name // "") == "" and .steps == []) |
+              "job_id=\(.id)"' >> "$GITHUB_OUTPUT"
+
+      - name: Confirm the hosted runner allocation failure
+        if: steps.candidate.outputs.job_id != ''
+        id: allocation
+        env:
+          JOB_ID: ${{ steps.candidate.outputs.job_id }}
+        run: |
+          # A manual cancellation can also leave a job without a runner or steps.
+          # Ignore capacity notices, but require every failure to be an allocation error.
+          gh api --paginate "repos/$REPO/check-runs/$JOB_ID/annotations?per_page=100" |
+            jq -sr '
+              add | map(select(.annotation_level == "failure")) |
+              select(length > 0 and all(.[];
+                .message | startswith("The job was not acquired by Runner of type hosted"))) |
+              "confirmed=true"' >> "$GITHUB_OUTPUT"
+
+      - name: Retry only the current job, up to twice
+        if: steps.allocation.outputs.confirmed == 'true'
+        env:
+          JOB_ID: ${{ steps.candidate.outputs.job_id }}
+          SOURCE_ID: ${{ github.event.workflow_run.head_repository.id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          CREATED: ${{ github.event.workflow_run.created_at }}
+        run: |
+          # Fork runs may omit the PR number. Match the live source repository, ref, and SHA.
+          if [[ "$EVENT" == pull_request ]]; then
+            current=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" |
+              jq -sr --argjson source "$SOURCE_ID" --arg ref "$BRANCH" --arg sha "$HEAD_SHA" '
+                any(.[][]; .head.repo.id == $source and .head.ref == $ref and .head.sha == $sha)')
+            [[ "$current" == true ]] || exit 0
+          fi
+
+          # A newer run for this source branch or a manual rerun supersedes this event.
+          newer=$(gh api --paginate --method GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+            -f branch="$BRANCH" -f event="$EVENT" -f created=">=$CREATED" -F per_page=100 |
+            jq -sr --argjson source "$SOURCE_ID" --argjson run "$RUN_ID" '
+              any(.[].workflow_runs[]; .head_repository.id == $source and .id > $run)')
+          [[ "$newer" == false ]] || exit 0
+
+          latest=$(gh api "repos/$REPO/actions/runs/$RUN_ID" \
+            --jq 'select(.status == "completed") | .run_attempt')
+          [[ "$latest" == "$ATTEMPT" ]] || exit 0
+          echo "Retrying macOS job $JOB_ID after runner allocation failed on attempt $ATTEMPT."
+          gh api --method POST "repos/$REPO/actions/jobs/$JOB_ID/rerun"
