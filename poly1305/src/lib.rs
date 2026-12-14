@@ -16,6 +16,9 @@ use universal_hash::{
 
 mod backend;
 
+#[cfg(target_pointer_width = "64")]
+pub mod hazmat;
+
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
     not(poly1305_backend = "soft"),
