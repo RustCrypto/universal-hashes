@@ -123,6 +123,24 @@ jobs:
       - run: cargo test --target ${{ matrix.target }} --release --features zeroize
       - run: cargo test --target ${{ matrix.target }} --release --all-features
 
+  # Tests for the NEON backend
+  neon:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      matrix:
+        rust:
+          - 1.87.0 # MSRV
+          - stable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+      - run: cargo check --all-features
+      - run: cargo test --release
+      - run: cargo test --release --features zeroize
+      - run: cargo test --release --all-features
+
   # Tests for the portable software backend
   soft:
     env:
@@ -160,10 +178,8 @@ jobs:
   cross:
     strategy:
       matrix:
-        include:
-          - target: aarch64-unknown-linux-gnu
-          - target: powerpc-unknown-linux-gnu
-
+        target:
+          - powerpc-unknown-linux-gnu # PPC32 (big endian)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
