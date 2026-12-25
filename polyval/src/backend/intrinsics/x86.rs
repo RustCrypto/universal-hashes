@@ -88,11 +88,31 @@ pub(super) unsafe fn proc_block(
 /// Uses 16 CLMULs for multiplication (4 per block) + 1 CLMUL for reduction = 17 CLMULs total
 #[target_feature(enable = "avx", enable = "pclmulqdq")]
 #[inline]
+#[cfg_attr(all(polyval_avx512, target_arch = "x86_64"), allow(dead_code))]
 pub(super) unsafe fn proc_par_blocks(
     key: &ExpandedKey,
     acc: FieldElement,
     par_blocks: &ParBlocks,
 ) -> FieldElement {
+    proc_4(key, acc, par_blocks.as_ref())
+}
+
+/// Process 4 blocks given as a slice of exactly 4 blocks (same algorithm as `proc_par_blocks`).
+#[cfg(all(polyval_avx512, target_arch = "x86_64"))]
+#[target_feature(enable = "avx", enable = "pclmulqdq")]
+#[inline]
+pub(super) unsafe fn proc_4_blocks(
+    key: &ExpandedKey,
+    acc: FieldElement,
+    blocks: &[Block],
+) -> FieldElement {
+    proc_4(key, acc, blocks)
+}
+
+/// Process 4 blocks with R/F algorithm and aggregated reduction (shared implementation).
+#[target_feature(enable = "avx", enable = "pclmulqdq")]
+#[inline]
+unsafe fn proc_4(key: &ExpandedKey, acc: FieldElement, par_blocks: &[Block]) -> FieldElement {
     // Load all 4 blocks (no byte swap for POLYVAL)
     let m0 = load_bytes(&par_blocks[0].0);
     let m1 = load_bytes(&par_blocks[1].0);

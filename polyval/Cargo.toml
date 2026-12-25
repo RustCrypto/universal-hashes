@@ -46,7 +46,8 @@ unreachable_pub = "warn"
 level = "warn"
 check-cfg = [
     'cfg(cpubits, values("16", "32", "64"))',
-    'cfg(polyval_backend, values("soft"))'
+    'cfg(polyval_backend, values("soft"))',
+    'cfg(polyval_avx512)'
 ]
 
 [lints.clippy]
