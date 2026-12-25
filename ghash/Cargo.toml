@@ -25,3 +25,10 @@ zeroize = ["dep:zeroize", "polyval/zeroize"]
 
 [dev-dependencies]
 hex-literal = "1"
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = [
+    'cfg(polyval_avx512)',
+    'cfg(polyval_backend, values("soft"))'
+]

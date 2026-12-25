@@ -89,6 +89,15 @@ impl BlockSizeUser for GHash {
 }
 
 impl UniversalHash for GHash {
+    /// With `polyval`'s opt-in AVX-512 backend compiled in, hand the blocks to `polyval`'s
+    /// internal `update_reversed` helper, which byte-reverses each block on the fly and absorbs
+    /// 16-block chunks with AVX-512 (4-block XMM groups and single blocks for the rest).
+    /// This avoids both the per-block path of the default implementation and a reversed copy.
+    #[cfg(all(polyval_avx512, target_arch = "x86_64", not(polyval_backend = "soft")))]
+    fn update(&mut self, blocks: &[Block]) {
+        self.0.update_reversed(blocks);
+    }
+
     fn update_with_backend(&mut self, f: impl UhfClosure<BlockSize = Self::BlockSize>) {
         struct GHashClosure<C: UhfClosure>(C);
 

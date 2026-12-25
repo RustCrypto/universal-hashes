@@ -16,6 +16,10 @@ pub use universal_hash;
 
 use crate::backend::State;
 use core::fmt::{self, Debug};
+#[cfg_attr(
+    all(polyval_avx512, target_arch = "x86_64", not(polyval_backend = "soft")),
+    allow(unused_imports)
+)]
 use universal_hash::{
     KeyInit, Reset, UhfBackend, UhfClosure, UniversalHash,
     common::{BlockSizeUser, KeySizeUser, ParBlocksSizeUser},
@@ -58,6 +62,19 @@ impl Polyval {
     }
 }
 
+#[cfg(all(polyval_avx512, target_arch = "x86_64", not(polyval_backend = "soft")))]
+impl Polyval {
+    /// Internal helper for the `ghash` crate: same as [`UniversalHash::update`], but each
+    /// 16-byte block is byte-reversed on the fly (GHASH uses the opposite byte order).
+    ///
+    /// Not part of the public API; may change or disappear at any time.
+    #[doc(hidden)]
+    #[inline]
+    pub fn update_reversed(&mut self, blocks: &[Block]) {
+        self.state.proc_blocks_reversed(blocks);
+    }
+}
+
 impl KeyInit for Polyval {
     fn new(h: &Key) -> Self {
         Self::new(h)
@@ -77,6 +94,14 @@ impl ParBlocksSizeUser for Polyval {
 }
 
 impl UniversalHash for Polyval {
+    /// With the AVX-512 backend compiled in, absorb whole 16-block chunks with AVX-512, then
+    /// 4-block XMM groups, then single blocks. `ParBlocksSize` stays 4, and nothing is buffered
+    /// between calls, so short inputs stay on the 4-block XMM path.
+    #[cfg(all(polyval_avx512, target_arch = "x86_64", not(polyval_backend = "soft")))]
+    fn update(&mut self, blocks: &[Block]) {
+        self.state.proc_blocks(blocks);
+    }
+
     fn update_with_backend(&mut self, f: impl UhfClosure<BlockSize = Self::BlockSize>) {
         f.call(self);
     }
